@@ -18,6 +18,9 @@ priority_alert.py — يراقب انتهاء "الحجز المبكر" (أول�
   PRIORITY_EVERY  كل كم ثانية نفحص (افتراضي 60)
   RUN_MINUTES     مدة التشغيل (افتراضي 340)
   DRY_RUN         true يطبع الرسائل بدون إرسال
+  X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_SECRET   إذا موجودة ينشر التنبيه في X بعد VIP
+  VIP_HEAD_START  كم ثانية تسبق VIP تغريدة X (افتراضي 90)
+  INCLUDE_LINK    true يحط رابط ويبوك بالتغريدة (أغلى)
 """
 
 import os
@@ -48,6 +51,12 @@ ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "881479054").strip()
 FRIENDS_BOT_TOKEN = os.getenv("FRIENDS_BOT_TOKEN", "").strip()
 FRIENDS_CHAT_ID = os.getenv("FRIENDS_CHAT_ID", "").strip()
 STATE_FILE = "priority_state.json"
+# النشر في X (نفس مفاتيح x_alert.py). VIP يسبق X بـ VIP_HEAD_START ثانية
+X_KEYS = ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_SECRET")
+X_ENABLED = all(os.getenv(k, "").strip() for k in X_KEYS)
+VIP_HEAD_START = float(os.getenv("VIP_HEAD_START", "90"))
+INCLUDE_LINK = os.getenv("INCLUDE_LINK", "false").lower() == "true"
+MAX_POST_ATTEMPTS = 3
 
 PRIORITY_WORDS = ["الحجز المبكر", "العضويات الموسمية", "أولويتك بالحجز"]
 OPEN_WORDS = ["اختر التذاكر", "فحص أمني", "تفاصيل الحجز", "اختر الفريق", "اختر مقاعدك"]
@@ -56,6 +65,61 @@ DERBIES = [
     ({"ittihad", "ahli"}, "ديربي جدة"),
     ({"nassr", "hilal"}, "ديربي الرياض"),
 ]
+DERBY_TAGS = {"ديربي جدة": "#ديربي_جدة", "ديربي الرياض": "#ديربي_الرياض"}
+CLUB_TAGS = [("hilal", "#الهلال"), ("nassr", "#النصر"), ("ittihad", "#الاتحاد"), ("ahli", "#الأهلي")]
+
+
+# ---------------- X (تويتر) ----------------
+_x_client = None
+
+
+def post_to_x(text):
+    """يرجع True إذا انتشرت (أو مكررة)، False إذا فشلت ونحاول مرة ثانية."""
+    global _x_client
+    if DRY_RUN:
+        print("🧪 DRY_RUN — التغريدة:\n" + text + "\n")
+        return True
+    import tweepy
+    try:
+        if _x_client is None:
+            _x_client = tweepy.Client(
+                consumer_key=os.environ["X_API_KEY"],
+                consumer_secret=os.environ["X_API_SECRET"],
+                access_token=os.environ["X_ACCESS_TOKEN"],
+                access_token_secret=os.environ["X_ACCESS_SECRET"],
+            )
+        res = _x_client.create_tweet(text=text)
+        print(f"✅ انتشرت التغريدة: {res.data.get('id') if res and res.data else '?'}")
+        return True
+    except tweepy.TooManyRequests:
+        print("⏳ X: تجاوزت الحد، بنحاول بعد شوي")
+        return False
+    except tweepy.Forbidden as e:
+        if "duplicate" in str(e).lower():
+            print("ℹ️ X: تغريدة مكررة، تم تجاهلها")
+            return True
+        print(f"❌ X رفض التغريدة (تأكد من صلاحية Read and Write أو الرصيد): {e}")
+        return False
+    except Exception as e:
+        print(f"❌ فشل النشر في X: {e}")
+        return False
+
+
+def flush_pending(pending):
+    """ينشر في X التنبيهات اللي خلص وقت سبقها لـ VIP."""
+    left = []
+    for due, tweet, tries in pending:
+        if time.time() < due:
+            left.append([due, tweet, tries])
+            continue
+        if post_to_x(tweet):
+            continue
+        tries += 1
+        if tries < MAX_POST_ATTEMPTS:
+            left.append([time.time() + 30, tweet, tries])
+        else:
+            print(f"🚫 تركت التغريدة بعد {MAX_POST_ATTEMPTS} محاولات")
+    return left
 
 
 # ---------------- تيليجرام ----------------
@@ -235,6 +299,21 @@ def message(title, url):
     return "\n".join(lines)
 
 
+def tweet_text(title, url):
+    """تغريدة X لانتهاء الأولوية (بدون رابط إلا إذا INCLUDE_LINK)."""
+    key = url.split("/events/")[-1].lower()
+    tokens = set(re.split(r"-", key))
+    derby = next((name for clubs, name in DERBIES if clubs <= tokens), None)
+    teams = re.split(r"\s+[–-]\s+", title, maxsplit=1)[-1].strip()[:110] if title else ""
+    lines = [f"{derby}🔥"] if derby else []
+    lines.append(f"🔓 انتهت الأولوية: {teams}" if teams else "🔓 انتهت أولوية العضويات")
+    lines += ["✅ الحجز صار متاح للجميع الحين في ويبوك", "⚡ الحق قبل لا تخلص!"]
+    if INCLUDE_LINK:
+        lines.append(f"🔗 {url}")
+    tags = ([DERBY_TAGS[derby]] if derby else []) + [t for c, t in CLUB_TAGS if c in tokens] + ["#تذاكر"]
+    return "\n\n".join(lines) + "\n\n" + " ".join(tags)
+
+
 # ---------------- الحلقة الرئيسية ----------------
 def main():
     if not PRIORITY_URLS:
@@ -251,6 +330,9 @@ def main():
     warned = False
     ctx = None
     loop = 0
+    pending = []  # [موعد النشر في X, التغريدة, عدد المحاولات]
+    if not X_ENABLED:
+        print("ℹ️ النشر في X متوقف: ما فيه مفاتيح X_API_* (التنبيه يروح لتيليجرام بس)")
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])
@@ -293,12 +375,27 @@ def main():
                     send(msg)
                     if FRIENDS_BOT_TOKEN and FRIENDS_CHAT_ID:
                         send(msg, chat_id=FRIENDS_CHAT_ID, token=FRIENDS_BOT_TOKEN)
+                    if X_ENABLED or DRY_RUN:
+                        head = VIP_HEAD_START if VIP_BOT_TOKEN else 0
+                        pending.append([time.time() + head, tweet_text(title, url), 0])
 
             took = time.time() - t0
             if loop % 30 == 1:
                 print(f"🔁 فحص #{loop} خلص في {took:.1f} ث — {json.dumps(state, ensure_ascii=False)}")
-            time.sleep(max(5.0, PRIORITY_EVERY - took))
+            # ننتظر للفحص الجاي، ونشيك كل 5 ثواني هل جا وقت تغريدة X
+            next_at = time.time() + max(5.0, PRIORITY_EVERY - took)
+            while True:
+                pending = flush_pending(pending)
+                left = next_at - time.time()
+                if left <= 0:
+                    break
+                time.sleep(min(5.0, left))
 
+        # ننشر الباقي في X قبل ما نطلع
+        end_by = time.time() + VIP_HEAD_START + 120
+        while pending and time.time() < end_by:
+            time.sleep(5)
+            pending = flush_pending(pending)
         save_state(state)
         try:
             browser.close()
