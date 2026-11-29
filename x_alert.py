@@ -20,7 +20,7 @@ x_alert.py — مراقب ويبوك السريع وينشر التنبيه في
   VIP_CHAT_ID   رقم قناة VIP (افتراضي -1004418967399)
   VIP_HEAD_START كم ثانية تسبق VIP تغريدة X (افتراضي 90)
   VIP_CATEGORIES true يرسل لـ VIP رسالة ثانية فيها كل الفئات وأسعارها
-  WATCH_URLS    روابط مباريات نراقب دفعاتها (زر احجز رجع / فئة جديدة) — التنبيه لـ VIP بس
+  WATCH_URLS    روابط مباريات نراقب دفعاتها (زر احجز رجع / فئة جديدة) — التنبيه لـ VIP أول وبعدها X
   WATCH_EVERY   كل كم ثانية نفحص صفحات المراقبة (افتراضي 60)
   EXCLUDE_WORDS كلمات تستثني البطولة إذا ظهرت بالرابط أو العنوان (افتراضي: تحت 21 والنسائي)
 """
@@ -475,7 +475,7 @@ def flush_pending(pending):
         if tries < MAX_POST_ATTEMPTS:
             left.append([time.time() + 30, key, tweet, tries])
         else:
-            print(f"🚫 تركت تغريدة المباراة بعد {MAX_POST_ATTEMPTS} محاولات: {key}")
+            print(f"🚫 تركت التغريدة بعد {MAX_POST_ATTEMPTS} محاولات: {key}")
     return left
 
 
@@ -776,7 +776,37 @@ def batch_text(snap, url, new_cats, reopened):
     return "\n\n".join(lines)
 
 
-def watch_check(page, state):
+def x_weight(t):
+    """طول التغريدة مثل ما يحسبه X: الإيموجي حرفين."""
+    return sum(2 if ord(c) > 0xFFFF else 1 for c in t)
+
+
+def batch_tweet(snap, url, new_cats, reopened):
+    """تغريدة X لنزول دفعة جديدة (بدون رابط إلا إذا INCLUDE_LINK)."""
+    tags = club_tags(event_key(url), snap.get("title", ""))
+    derby = derby_of(tags)
+    head = f"{derby[0]}🔥\n🚨 نزلت دفعة تذاكر جديدة" if derby else "🚨 نزلت دفعة تذاكر جديدة"
+    title = (snap.get("title") or "")[:110]
+    lines = [head]
+    if title:
+        lines.append(f"🏟️ {title}")
+    if new_cats:
+        lines.append("🆕 " + " · ".join(f"{n} ({p:,} ريال)" for n, p in new_cats[:4]))
+    elif reopened:
+        lines.append("✅ التذاكر رجعت متاحة للحجز")
+    lines.append("⚡ الحق قبل لا تخلص! متاحة الآن في ويبوك")
+    lines.append("🕒 " + time.strftime("%H:%M", time.gmtime(time.time() + 3 * 3600)))  # وقت الرياض (يمنع رفض X للتكرار)
+    if INCLUDE_LINK:
+        lines.append(f"🔗 {url}")
+    hashtags = " ".join(([derby[1]] if derby else []) + tags + ["#تذاكر"])
+    text = "\n\n".join(lines) + "\n\n" + hashtags
+    if x_weight(text.replace(url, "x" * 23)) > 280 and new_cats:
+        lines[2] = f"🆕 نزلت {len(new_cats)} فئات جديدة"
+        text = "\n\n".join(lines) + "\n\n" + hashtags
+    return text
+
+
+def watch_check(page, state, pending=None):
     for url in WATCH_URLS:
         snap = fetch_snapshot(page, url)
         if not snap:
@@ -796,6 +826,10 @@ def watch_check(page, state):
         if new_cats or reopened:
             print(f"🔥 دفعة جديدة: {snap['title']} — فئات جديدة: {len(new_cats)}، رجع الحجز: {reopened}")
             send_vip(batch_text(snap, url, new_cats, reopened))
+            # بعد VIP_HEAD_START ثانية ينشر في X
+            if pending is not None:
+                pending.append([time.time() + head_start(), "batch:" + url,
+                                batch_tweet(snap, url, new_cats, reopened), 0])
 
 
 # ---------------- مراقبة انتهاء الأولوية ----------------
@@ -1113,7 +1147,7 @@ def main():
 
             pending = flush_pending(pending)
             if WATCH_URLS and time.time() >= next_watch:
-                watch_check(page, watch_state)
+                watch_check(page, watch_state, pending)
                 next_watch = time.time() + WATCH_EVERY
             if PRIORITY_URLS and time.time() >= next_prio:
                 priority_check(browser, watch_state, prio)
