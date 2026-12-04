@@ -302,7 +302,7 @@ def build_tweet(info, tags, url):
         lines.append(f"📍 {info['city']}")
     if info["price"]:
         lines.append(f"💰 تبدأ من {info['price']} ريال")
-    lines.append("⚡ الحق قبل لا تخلص! متاحة الآن في ويبوك" if derby else "⚡ متاحة الآن في ويبوك")
+    lines.append("⚡ الحق قبل لا تخلص! متاحة الآن" if derby else "⚡ متاحة الآن")
     if INCLUDE_LINK:
         lines.append(f"🔗 {url}")
 
@@ -393,7 +393,7 @@ def tg_alert_text(info, tags, url):
         lines.append(f"📍 {info['city']}")
     if info.get("price"):
         lines.append(f"💰 تبدأ من {info['price']} ريال")
-    lines.append("⚡ الحق قبل لا تخلص!" if derby else "⚡ متاحة الآن في ويبوك")
+    lines.append("⚡ الحق قبل لا تخلص!" if derby else "⚡ متاحة الآن")
     lines += ["", f"🔗 {url}"]
     tg_tags = " ".join(([derby[1]] if derby else []) + tags + ["#تذاكر"])
     lines += ["", tg_tags]
@@ -794,7 +794,7 @@ def batch_tweet(snap, url, new_cats, reopened):
         lines.append("🆕 " + " · ".join(f"{n} ({p:,} ريال)" for n, p in new_cats[:4]))
     elif reopened:
         lines.append("✅ التذاكر رجعت متاحة للحجز")
-    lines.append("⚡ الحق قبل لا تخلص! متاحة الآن في ويبوك")
+    lines.append("⚡ الحق قبل لا تخلص! متاحة الآن")
     lines.append("🕒 " + time.strftime("%H:%M", time.gmtime(time.time() + 3 * 3600)))  # وقت الرياض (يمنع رفض X للتكرار)
     if INCLUDE_LINK:
         lines.append(f"🔗 {url}")
