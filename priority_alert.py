@@ -27,6 +27,7 @@ import os
 import re
 import json
 import time
+import random
 import urllib.request
 
 from playwright.sync_api import sync_playwright
@@ -40,6 +41,8 @@ PRIORITY_URLS = [u.strip() for u in os.getenv(
 # =====================================================
 
 PRIORITY_EVERY = float(os.getenv("PRIORITY_EVERY", "60"))
+# الفحص عشوائي حول PRIORITY_EVERY (زائد/ناقص هالعدد من الثواني) عشان ما ينحظر
+PRIORITY_JITTER = float(os.getenv("PRIORITY_JITTER", "3"))
 RUN_MINUTES = float(os.getenv("RUN_MINUTES", "340"))
 DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
 # وضع التجربة: كل الرسائل تروح لك انت بس (ADMIN_CHAT_ID)، لا قناة VIP ولا الأصحاب ولا X
@@ -416,13 +419,14 @@ def main():
             if loop % 30 == 1:
                 print(f"🔁 فحص #{loop} خلص في {took:.1f} ث — {json.dumps(state, ensure_ascii=False)}")
             # ننتظر للفحص الجاي، ونشيك كل 5 ثواني هل جا وقت تغريدة X
-            next_at = time.time() + max(5.0, PRIORITY_EVERY - took)
+            wait = PRIORITY_EVERY + random.uniform(-PRIORITY_JITTER, PRIORITY_JITTER)
+            next_at = time.time() + max(2.0, wait - took)
             while True:
                 pending = flush_pending(pending)
                 left = next_at - time.time()
                 if left <= 0:
                     break
-                time.sleep(min(5.0, left))
+                time.sleep(min(1.0, left))
 
         # ننشر الباقي في X قبل ما نطلع
         end_by = time.time() + VIP_HEAD_START + 120
