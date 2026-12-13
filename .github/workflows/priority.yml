@@ -1,4 +1,4 @@
-name: Webook Priority Alerts
+name: تنبيه الاولوية
 
 # يشتغل باستمرار: كل تشغيل يراقب ~5 ساعات و40 دقيقة ثم يعيد تشغيل نفسه.
 # الجدولة كل 30 دقيقة احتياط لو انقطعت السلسلة (ما يصير تشغيلين بنفس الوقت بسبب concurrency).
@@ -13,6 +13,10 @@ on:
         description: 'مدة التشغيل بالدقائق'
         required: false
         default: '340'
+      test_to_me:
+        description: 'تجربة ترسل لك انت بس (true) — ما يرسل للقناة ولا X ولا يعيد تشغيل نفسه'
+        required: false
+        default: 'false'
       forget:
         description: 'للتجربة: مباريات تنحذف من المحفوظ عشان يغرد فيها (مثال: al-ahli-vs-al-taawoun)'
         required: false
@@ -71,6 +75,7 @@ jobs:
           PRIORITY_EVERY: "60"
           RUN_MINUTES: ${{ github.event.inputs.run_minutes || '340' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          TEST_TO_ME: ${{ github.event.inputs.test_to_me || 'false' }}
         run: python priority_alert.py
 
       - name: Save seen events
@@ -83,7 +88,7 @@ jobs:
 
       - name: Trigger next run
         # ما يعيد تشغيل نفسه في وضع التجربة أو إذا أوقفته يدوياً
-        if: ${{ !cancelled() && github.event.inputs.dry_run != 'true' }}
+        if: ${{ !cancelled() && github.event.inputs.dry_run != 'true' && github.event.inputs.test_to_me != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
