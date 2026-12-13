@@ -72,7 +72,9 @@ jobs:
           FRIENDS_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WEBOOK_EMAIL: ${{ secrets.WEBOOK_EMAIL }}
           WEBOOK_PASSWORD: ${{ secrets.WEBOOK_PASSWORD }}
-          PRIORITY_EVERY: "60"
+          PRIORITY_EVERY: "10"
+          PRIORITY_JITTER: "3"
+          VIP_HEAD_START: "10"
           RUN_MINUTES: ${{ github.event.inputs.run_minutes || '340' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           TEST_TO_ME: ${{ github.event.inputs.test_to_me || 'false' }}
