@@ -312,7 +312,8 @@ def read_status(ctx, url):
         pg.wait_for_timeout(2500)  # نخلي الصفحة تثبت: أحياناً تظهر كاملة لحظة ثم تتحول أولوية
         if "/login" in pg.url:
             return "logged_out", ""
-        if any(w in pg.inner_text("body") for w in LOGIN_WORDS):
+        full = pg.inner_text("body")  # النص بأسطره (لاسم المباراة)
+        if any(w in full for w in LOGIN_WORDS):
             return "logged_out", ""
         body = pg.evaluate(BODY_JS)
         dark = pg.evaluate(DARK_JS)
@@ -326,8 +327,8 @@ def read_status(ctx, url):
                 pg.close()
             except Exception:
                 pass
-    m = re.search(r"[^\n]*(?:^|\s)ضد(?:\s|$)[^\n]*", body)
-    title = m.group(0).strip() if m else ""
+    m = re.search(r"[^\n]*(?:^|\s)ضد(?:\s|$)[^\n]*", full)
+    title = m.group(0).strip()[:120] if m else ""
     if not title and " ضد " in page_title:
         # مثال عنوان الصفحة: "دوري روشن 26 27 - نادي نيوم ضد نادي الاهلي | webook.com"
         title = page_title.split("|")[0].replace("نادي ", "").strip()
