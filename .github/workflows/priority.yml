@@ -1,10 +1,14 @@
 name: تنبيه الاولوية
 
 # يشتغل باستمرار: كل تشغيل يراقب ~5 ساعات و40 دقيقة ثم يعيد تشغيل نفسه.
-# الجدولة كل 30 دقيقة احتياط لو انقطعت السلسلة (ما يصير تشغيلين بنفس الوقت بسبب concurrency).
+# يشتغل يدوي بس: حط رابط المباراة وشغّله. الوضع الافتراضي تجربة ترسل لك انت بس.
 on:
   workflow_dispatch:
     inputs:
+      match_url:
+        description: 'رابط صفحة المباراة (أكثر من رابط بينها فاصلة)'
+        required: false
+        default: ''
       dry_run:
         description: 'تجربة بدون نشر (true) أو تشغيل حقيقي (false)'
         required: false
@@ -16,14 +20,11 @@ on:
       test_to_me:
         description: 'تجربة ترسل لك انت بس (true) — ما يرسل للقناة ولا X ولا يعيد تشغيل نفسه'
         required: false
-        default: 'false'
+        default: 'true'
       forget:
         description: 'للتجربة: مباريات تنحذف من المحفوظ عشان يغرد فيها (مثال: al-ahli-vs-al-taawoun)'
         required: false
         default: ''
-  # الجدولة الاحتياطية: لو انقطعت السلسلة يرجع يشتغل خلال 30 دقيقة
-  schedule:
-    - cron: '*/30 * * * *'
 
 concurrency:
   group: webook-priority
@@ -56,12 +57,14 @@ jobs:
         with:
           path: |
             priority_state.json
-          key: prio-state-${{ github.run_id }}
+          key: prio2-${{ github.event.inputs.test_to_me }}-${{ github.run_id }}
           restore-keys: |
-            prio-state-
+            prio2-${{ github.event.inputs.test_to_me }}-
 
       - name: Run priority monitor
+        id: mon
         env:
+          PRIORITY_URLS: ${{ github.event.inputs.match_url }}
           VIP_BOT_TOKEN: ${{ secrets.VIP_BOT_TOKEN }}
           X_API_KEY: ${{ secrets.X_API_KEY }}
           X_API_SECRET: ${{ secrets.X_API_SECRET }}
@@ -77,7 +80,7 @@ jobs:
           VIP_HEAD_START: "10"
           RUN_MINUTES: ${{ github.event.inputs.run_minutes || '340' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
-          TEST_TO_ME: ${{ github.event.inputs.test_to_me || 'false' }}
+          TEST_TO_ME: ${{ github.event.inputs.test_to_me || 'true' }}
         run: python priority_alert.py
 
       - name: Save seen events
@@ -86,22 +89,23 @@ jobs:
         with:
           path: |
             priority_state.json
-          key: prio-state-${{ github.run_id }}
+          key: prio2-${{ github.event.inputs.test_to_me }}-${{ github.run_id }}
 
       - name: Trigger next run
         # ما يعيد تشغيل نفسه في وضع التجربة أو إذا أوقفته يدوياً
-        if: ${{ !cancelled() && github.event.inputs.dry_run != 'true' && github.event.inputs.test_to_me != 'true' }}
+        if: ${{ !cancelled() && github.event.inputs.dry_run != 'true' && github.event.inputs.test_to_me == 'false' && steps.mon.outputs.stop != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           REF: ${{ github.ref_name }}
+          MATCH_URL: ${{ github.event.inputs.match_url }}
         run: |
           python - <<'EOF'
           import os, json, urllib.request
           url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/workflows/priority.yml/dispatches"
           req = urllib.request.Request(
               url,
-              data=json.dumps({"ref": os.environ["REF"]}).encode(),
+              data=json.dumps({"ref": os.environ["REF"], "inputs": {"match_url": os.environ["MATCH_URL"], "test_to_me": "false"}}).encode(),
               method="POST",
               headers={
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
