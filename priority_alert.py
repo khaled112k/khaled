@@ -34,9 +34,8 @@ from playwright.sync_api import sync_playwright
 
 # ======== المباريات اللي نراقب انتهاء أولويتها ========
 # حط روابط صفحات المباريات (مو صفحة الحجز) مفصولة بفاصلة. غيّرها متى ما بغيت.
-PRIORITY_URLS = [u.strip() for u in os.getenv(
-    "PRIORITY_URLS",
-    "https://webook.com/ar/sa/tabuk/sports-event/events/rsl-26-27-neom-vs-al-ahli",
+PRIORITY_URLS = [u.strip() for u in (os.getenv("PRIORITY_URLS") or
+    "https://webook.com/ar/sa/tabuk/sports-event/events/rsl-26-27-neom-vs-al-ahli"
 ).split(",") if u.strip()]
 # =====================================================
 
@@ -69,7 +68,34 @@ if TEST_TO_ME:
 
 PRIORITY_WORDS = ["الحجز المبكر", "العضويات الموسمية", "أولويتك بالحجز",
                   "لفئة محددة", "فدورك قادم", "لكن ليس بعد"]
-OPEN_WORDS = ["اختر التذاكر", "فحص أمني", "تفاصيل الحجز", "اختر الفريق", "اختر مقاعدك"]
+OPEN_WORDS = ["اختر التذاكر", "احجز", "يبدأ من", "تفاصيل الحجز", "اختر الفريق", "اختر مقاعدك"]
+# صفحة تحقق Cloudflare: نوقف ونبلغك، ما نحاول نتجاوزها
+BLOCK_WORDS = ["Cloudflare", "Ray ID"]
+# كم فحص "مفتوح" ورا بعض قبل ما نرسل انتهت الأولوية
+OPEN_CONFIRM = int(os.getenv("OPEN_CONFIRM", "3"))
+# صفحة الأولوية: خلفية سوداء وكلام قصير (مهما تغير الكلام)
+DARK_JS = """() => [.25, .5, .75].every(x => {
+  let e = document.elementFromPoint(innerWidth * x, innerHeight / 2);
+  while (e) {
+    const m = getComputedStyle(e).backgroundColor.match(/[0-9.]+/g);
+    if (m && (m.length < 4 || +m[3] > .5)) return +m[0] + +m[1] + +m[2] < 180;
+    e = e.parentElement;
+  }
+  return false;
+})"""
+BODY_JS = """() => { const b = document.body; if (!b) return ''; const c = b.cloneNode(true);
+  c.querySelectorAll('[role="dialog"], script, style, noscript').forEach(e => e.remove());
+  return c.innerText || ''; }"""
+LOGIN_WORDS = ["تسجيل الدخول أو انشاء حساب", "تابع باستخدام البريد الإلكتروني"]
+BLOCKED = False
+
+
+def stop_chain():
+    """يخلي ملف التشغيل ما يعيد تشغيل نفسه."""
+    out = os.getenv("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a") as f:
+            f.write("stop=true\n")
 
 DERBIES = [
     ({"ittihad", "ahli"}, "ديربي جدة"),
@@ -215,6 +241,7 @@ def click_submit(pg):
 
 def login(browser):
     """يسجل دخول بالحساب الاحتياطي. ما يتجاوز أي تحقق: إذا طلع تحقق يفشل ويبلغك."""
+    global BLOCKED
     ctx = browser.new_context(locale="ar-SA")
     pg = ctx.new_page()
     ok = False
@@ -248,6 +275,10 @@ def login(browser):
             print(f"   ↳ بعد الدخول بقيت على: {pg.url}")
     except Exception as e:
         print(f"⚠️ تسجيل الدخول: {e}")
+        try:
+            BLOCKED = any(w in pg.inner_text("body", timeout=3000) for w in BLOCK_WORDS)
+        except Exception:
+            pass
     finally:
         try:
             pg.close()
@@ -264,22 +295,27 @@ def login(browser):
 
 
 def read_status(ctx, url):
-    """يرجع (الحالة, العنوان): priority / open / logged_out / error / None (مو واضح)."""
+    """يرجع (الحالة, العنوان): priority / open / blocked / logged_out / error / None (مو واضح)."""
     pg = None
     try:
         pg = ctx.new_page()
-        pg.goto(url.rstrip("/") + "/book", wait_until="domcontentloaded", timeout=30000)
+        res = pg.goto(url.rstrip("/") + "/book", wait_until="domcontentloaded", timeout=30000)
+        code = res.status if res else 0
         pg.wait_for_timeout(1500)
         dismiss_cookies(pg)
         try:
             pg.wait_for_function(
                 "(w) => w.some(x => document.body && document.body.innerText.includes(x))",
-                arg=PRIORITY_WORDS + OPEN_WORDS, timeout=15000)
+                arg=PRIORITY_WORDS + OPEN_WORDS + BLOCK_WORDS, timeout=8000)
         except Exception:
             pass
+        pg.wait_for_timeout(2500)  # نخلي الصفحة تثبت: أحياناً تظهر كاملة لحظة ثم تتحول أولوية
         if "/login" in pg.url:
             return "logged_out", ""
-        body = pg.inner_text("body")
+        if any(w in pg.inner_text("body") for w in LOGIN_WORDS):
+            return "logged_out", ""
+        body = pg.evaluate(BODY_JS)
+        dark = pg.evaluate(DARK_JS)
         page_title = pg.title() or ""
     except Exception as e:
         print(f"⚠️ فحص {url}: {e}")
@@ -295,10 +331,17 @@ def read_status(ctx, url):
     if not title and " ضد " in page_title:
         # مثال عنوان الصفحة: "دوري روشن 26 27 - نادي نيوم ضد نادي الاهلي | webook.com"
         title = page_title.split("|")[0].replace("نادي ", "").strip()
+    if any(w in body for w in BLOCK_WORDS):
+        return "blocked", ""
+    if code >= 400:
+        print(f"❔ الصفحة رجعت خطأ {code}")
+        return None, title
     if any(w in body for w in PRIORITY_WORDS):
         return "priority", title
     if any(w in body for w in OPEN_WORDS):
         return "open", title
+    if dark and 10 < len(body.strip()) <= 600:
+        return "priority", title
     return None, title
 
 
@@ -346,6 +389,7 @@ def main():
     loop = 0
     pending = []  # [موعد النشر في X, التغريدة, عدد المحاولات]
     test_titles = {}
+    opens = {}  # كم مرة ورا بعض لقيناها مفتوحة
     if not X_ENABLED:
         print("ℹ️ النشر في X متوقف: ما فيه مفاتيح X_API_* (التنبيه يروح لتيليجرام بس)")
 
@@ -356,6 +400,10 @@ def main():
             t0 = time.time()
             if ctx is None:
                 ctx = login(browser)
+                if ctx is None and BLOCKED:
+                    send("🛑 مراقبة الأولوية وقفت: طلع تحقق Cloudflare في صفحة الدخول.", chat_id=ADMIN_CHAT_ID)
+                    stop_chain()
+                    break
                 if ctx is None:
                     if not warned:
                         send("⚠️ ما قدرت أسجل دخول ويبوك بالحساب الاحتياطي، فمراقبة الأولوية متوقفة. "
@@ -365,8 +413,17 @@ def main():
                     continue
                 warned = False
 
+            halt = False
             for url in PRIORITY_URLS:
+                if state.get(url) == "done":
+                    continue
                 status, title = read_status(ctx, url)
+                if status == "blocked":
+                    print("🛑 تحقق Cloudflare")
+                    send(f"🛑 مراقبة الأولوية وقفت: طلع تحقق Cloudflare.\n{url}", chat_id=ADMIN_CHAT_ID)
+                    stop_chain()
+                    halt = True
+                    break
                 if status in ("logged_out", "error"):
                     print(f"↻ {status}: بعيد تسجيل الدخول")
                     try:
@@ -381,21 +438,20 @@ def main():
                     print(f"❔ ما اتضحت الحالة: {title or url}")
                     continue
                 prev = state.get(url)
+                opens[url] = opens.get(url, 0) + 1 if status == "open" else 0
+                if prev == "priority" and status == "open" and opens[url] < OPEN_CONFIRM:
+                    print(f"⏳ مفتوحة {opens[url]}/{OPEN_CONFIRM}، ننتظر التأكيد: {title or url}")
+                    continue
                 if prev != status:
                     state[url] = status
                     save_state(state)
                 if prev is None:
                     print(f"👀 بدأت أراقب: {title or url} — {'أولوية' if status == 'priority' else 'متاح للجميع'}")
                 elif prev == "priority" and status == "open":
-                    # نتأكد مرة ثانية بعد ثواني عشان ما يطلع تنبيه غلط
-                    time.sleep(5)
-                    again, title2 = read_status(ctx, url)
-                    if again != "open":
-                        print(f"⚠️ ظهر فتح ثم رجع ({again}) — ما أرسلت تنبيه: {title or url}")
-                        state[url] = "priority"
-                        save_state(state)
-                        continue
-                    title = title or title2
+                    # تنبيه واحد بس لكل مباراة، حتى لو رجعت الصفحة تتقلب
+                    state[url] = "done"
+                    save_state(state)
+                    title = title or test_titles.get(url, "")
                     print(f"🔓 انتهت الأولوية: {title or url}")
                     msg = message(title, url)
                     send(msg)
@@ -404,6 +460,13 @@ def main():
                     if X_ENABLED or DRY_RUN:
                         head = VIP_HEAD_START if VIP_BOT_TOKEN else 0
                         pending.append([time.time() + head, tweet_text(title, url), 0])
+
+            if halt:
+                break
+            if all(state.get(u) == "done" for u in PRIORITY_URLS):
+                print("🏁 انتهت أولوية كل المباريات")
+                stop_chain()
+                break
 
             if TEST_TO_ME and loop == 1 and ctx is not None:
                 lines = ["🧪 تجربة بوت تنبيه الأولوية (توصلك انت بس)", ""]
